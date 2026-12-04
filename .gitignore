@@ -1,0 +1,25 @@
+# Nothing here should ever be committed. See README "Safety" section.
+
+# Codex runtime / session data is private to this machine.
+*.log
+*.jsonl
+*.jsonl.zst
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+
+# Local diagnostic reports.
+diagnose-out/
+report*.txt
+*.report.txt
+
+# Editors / OS
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# Release output.
+codex-cet-fix-*.zip
+codex-cet-fix-*.zip.sha256
