@@ -29,7 +29,8 @@ Codex does not use your system PowerShell. It ships its own:
     dependencies\native\powershell\pwsh.exe
 ```
 
-That build is **PowerShell 7.6 on .NET 10**.
+That build is **PowerShell 7.6 on .NET 10**. Codex has since moved to
+**PowerShell 7.7 on .NET 11** — **which crashes exactly the same way**, see below.
 
 On Windows installs that are **missing a recent system update**, that PowerShell
 **dies on startup**, and with it every command Codex tries to run. The error blames
@@ -198,12 +199,19 @@ overwriting the fix.**
 
 Observed on the reference machine:
 
-| Date | Event |
-|---|---|
-| Nov 24 | bundle update → crash appears → fixed by hand |
-| Nov 24 | bundle updates again (`26.1119.11507 -> 26.1123.11515`) → returns |
-| Dec 1 | returns |
-| Dec 4 | bundle update → returns (`pwsh.exe` byte-identical to the first one) |
+| Date | Bundled PowerShell | Event |
+|---|---|---|
+| Nov 24 | 7.6 / .NET 10 | bundle update → crash appears → fixed by hand |
+| Nov 24 | 7.6 / .NET 10 | bundle updates again (`26.1119.11507 -> 26.1123.11515`) → returns |
+| Dec 1 | 7.6 / .NET 10 | returns |
+| Dec 4 | 7.6 / .NET 10 | bundle update → returns (`pwsh.exe` byte-identical to the first one) |
+| Dec 6 | **7.7 / .NET 11** | bundle update → returns. **The major upgrade does not help** |
+| Dec 9 | 7.7 / .NET 11 | returns |
+
+> **Dec 6 matters**: Codex moved its runtime from .NET 10 to **.NET 11**, and the CET
+> check is still there. So **"wait for Codex to upgrade" is not a way out** — while
+> `QueueUserAPC2` is missing, 7.6 and 7.7 fail identically. The only things worth
+> waiting for are Codex switching to a .NET 8-family runtime, or the OS gaining the API.
 
 So this is not a fix-once problem. Two options:
 
@@ -213,15 +221,41 @@ So this is not a fix-once problem. Two options:
 winget install --id Microsoft.PowerShell --version 7.4.22.0
 ```
 
-**b. Schedule the fix to run at logon**, so it keeps up with runtime updates
+**b. Install the watchdog, so it keeps up on its own** (recommended — the "never think
+about it again" option)
 
 ```powershell
-# Needs admin rights (registers a scheduled task)
+powershell -ExecutionPolicy Bypass -File .\scripts\install-watchdog.ps1
+```
+
+Registers a **per-user** scheduled task that repairs silently at logon and then every
+3 minutes.
+
+Why every 3 minutes rather than logon only: **Codex updates its runtime while you are
+working.** On Dec 6 that is exactly what happened — the update landed mid-session,
+`pwsh.exe` came back, and the very next command crashed. With a logon-only watchdog you
+have to crash, reboot, and only then get repaired. The repetition removes that step.
+
+| Parameter | Effect |
+|---|---|
+| `-Mode Task` (default) | scheduled task, logon + repetition |
+| `-Mode Run` | `HKCU\...\Run` only, logon once |
+| `-IntervalMinutes 3` | repetition period, minimum 1 |
+| `-Uninstall` | remove the watchdog (the repair itself is untouched) |
+
+**No administrator rights** — everything lives in the current user's task folder / `HKCU`.
+
+<details>
+<summary>Prefer to register it yourself?</summary>
+
+```powershell
 $action  = New-ScheduledTaskAction -Execute 'powershell.exe' `
              -Argument '-ExecutionPolicy Bypass -WindowStyle Hidden -File "C:\path\to\codex-cet-fix.ps1" -SkipSelfCheck'
 $trigger = New-ScheduledTaskTrigger -AtLogOn
 Register-ScheduledTask -TaskName 'CodexCetFix' -Action $action -Trigger $trigger
 ```
+
+</details>
 
 ---
 
@@ -283,6 +317,7 @@ Any one of these would settle it for good:
 |---|---|
 | `codex-cet-diagnose.ps1` | Read-only diagnosis; confirms whether this is your problem |
 | `codex-cet-fix.ps1` | Apply / roll back the fix |
+| `scripts/install-watchdog.ps1` | Install / remove the auto-repair watchdog |
 
 ---
 

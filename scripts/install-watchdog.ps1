@@ -1,0 +1,164 @@
+#Requires -Version 5.1
+<#
+.SYNOPSIS
+    Register a per-user watchdog that keeps re-applying the CET fix, so Codex
+    runtime updates cannot leave you broken.
+
+.DESCRIPTION
+    Codex re-extracts its bundled PowerShell every time it updates its primary
+    runtime. That file cannot start on Windows builds without the
+    kernel32!QueueUserAPC2 export, so the crash returns -- and the update also
+    deletes the renamed .disabled-backup, so nothing of the previous repair
+    survives.
+
+    This installer registers a per-user scheduled task that runs the fix silently
+    at logon and then every few minutes. It catches both cases:
+
+      * an update that happened while you were logged off  (logon trigger)
+      * an update that happens while you are working       (repetition)
+
+    No administrator rights: everything lives under the current user's task
+    folder. Fully removable with -Uninstall.
+
+    Prefer HKCU\...\Run instead of a scheduled task? Pass -Mode Run. That has no
+    repetition, so it only catches logon-time updates.
+
+.PARAMETER Mode
+    Task -> scheduled task, logon + repeat every -IntervalMinutes (default).
+    Run  -> HKCU\Software\Microsoft\Windows\CurrentVersion\Run, logon only.
+
+.PARAMETER IntervalMinutes
+    Repetition period for -Mode Task. Minimum 1. Default 3.
+
+.PARAMETER DelaySeconds
+    Wait this long after logon before the first repair.
+
+.PARAMETER Uninstall
+    Remove the watchdog.
+
+.EXAMPLE
+    powershell -ExecutionPolicy Bypass -File .\scripts\install-watchdog.ps1
+
+.EXAMPLE
+    powershell -ExecutionPolicy Bypass -File .\scripts\install-watchdog.ps1 -IntervalMinutes 1
+
+.EXAMPLE
+    powershell -ExecutionPolicy Bypass -File .\scripts\install-watchdog.ps1 -Uninstall
+#>
+[CmdletBinding()]
+param(
+    [ValidateSet('Task', 'Run')]
+    [string]$Mode = 'Task',
+    [ValidateRange(1, 1440)]
+    [int]$IntervalMinutes = 3,
+    [int]$DelaySeconds = 60,
+    [switch]$Uninstall
+)
+
+$ErrorActionPreference = 'Stop'
+
+$repoRoot  = Split-Path -Parent $PSScriptRoot
+$fixScript = Join-Path $repoRoot 'codex-cet-fix.ps1'
+$runKey    = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+$runName   = 'CodexCetFix'
+$taskName  = 'CodexCetFix'
+
+function Write-Ok   { param($m) Write-Host "   [ ok ] $m" -ForegroundColor Green }
+function Write-Note { param($m) Write-Host "   [info] $m" -ForegroundColor Gray }
+function Write-Warn2{ param($m) Write-Host "   [warn] $m" -ForegroundColor Yellow }
+
+$stateDir = Join-Path $env:LOCALAPPDATA 'codex-cet-fix'
+$launcher = Join-Path $stateDir 'run-fix.vbs'
+
+function Remove-AllTraces {
+    if (Get-ItemProperty -Path $runKey -Name $runName -ErrorAction SilentlyContinue) {
+        Remove-ItemProperty -Path $runKey -Name $runName -Force
+        Write-Ok "removed HKCU Run entry '$runName'"
+    }
+    if (Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue) {
+        Unregister-ScheduledTask -TaskName $taskName -Confirm:$false
+        Write-Ok "unregistered scheduled task '$taskName'"
+    }
+}
+
+# --------------------------------------------------------------------------- uninstall
+if ($Uninstall) {
+    Write-Host ""
+    Write-Host "Codex CET fix - watchdog uninstall" -ForegroundColor Cyan
+    Remove-AllTraces
+    if (Test-Path -LiteralPath $launcher) {
+        Remove-Item -LiteralPath $launcher -Force
+        Write-Ok "removed launcher $launcher"
+    }
+    Write-Host ""
+    Write-Host "Done. The repair itself is untouched; run codex-cet-fix.ps1 -Rollback to undo that too." -ForegroundColor Gray
+    exit 0
+}
+
+# --------------------------------------------------------------------------- preflight
+Write-Host ""
+Write-Host "Codex CET fix - watchdog install" -ForegroundColor Cyan
+Write-Host "-------------------------------" -ForegroundColor DarkGray
+
+if (-not (Test-Path -LiteralPath $fixScript)) {
+    throw "codex-cet-fix.ps1 not found at $fixScript - run this from the repository's scripts\ folder."
+}
+Write-Ok "fix script   $fixScript"
+
+$sys = Join-Path $env:SystemRoot 'System32\kernel32.dll'
+$needsFix = $true
+if (Test-Path -LiteralPath $sys) {
+    $ascii = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($sys))
+    $needsFix = -not ($ascii -match 'QueueUserAPC2')
+}
+if ($needsFix) {
+    Write-Ok "kernel32 has no QueueUserAPC2 - this machine needs the watchdog"
+} else {
+    Write-Warn2 "kernel32 DOES export QueueUserAPC2 - the watchdog is unnecessary here."
+    Write-Note "Install anyway only if you are sure; otherwise press Ctrl+C now."
+}
+
+New-Item -ItemType Directory -Force -Path $stateDir | Out-Null
+
+# --------------------------------------------------------------------------- launcher
+# wscript.exe is a GUI-subsystem host: no console window ever appears.
+$innerCmd = 'powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden ' +
+            '-File "' + $fixScript + '" -SkipSelfCheck'
+$vbsCmd   = $innerCmd.Replace('"', '""')
+
+$vbs = @"
+' Codex CET fix - hidden launcher. Generated by install-watchdog.ps1, do not edit.
+Set sh = CreateObject("WScript.Shell")
+WScript.Sleep $($DelaySeconds * 1000)
+sh.Run "$vbsCmd", 0, False
+"@
+Set-Content -LiteralPath $launcher -Value $vbs -Encoding ASCII
+Write-Ok "launcher     $launcher"
+
+# --------------------------------------------------------------------------- register
+Remove-AllTraces | Out-Null   # never leave both mechanisms behind
+
+if ($Mode -eq 'Run') {
+    Set-ItemProperty -Path $runKey -Name $runName -Value ('wscript.exe "' + $launcher + '"') -Type String
+    Write-Ok "registered HKCU Run entry '$runName'  (logon only, no admin)"
+} else {
+    $action  = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument ('"' + $launcher + '"')
+
+    $trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
+    $rep     = (New-ScheduledTaskTrigger -Once -At (Get-Date).Date `
+                    -RepetitionInterval (New-TimeSpan -Minutes $IntervalMinutes)).Repetition
+    $trigger.Repetition = $rep
+
+    $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
+                    -StartWhenAvailable -MultipleInstances IgnoreNew `
+                    -ExecutionTimeLimit (New-TimeSpan -Minutes 5)
+
+    Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger `
+        -Settings $settings -Description 'Keeps re-applying the Codex CET fix after runtime updates.' `
+        -Force | Out-Null
+    Write-Ok "registered scheduled task '$taskName'  (logon + every ${IntervalMinutes} min, no admin)"
+}
+
+Write-Host ""
+Write-Host "Done. Remove it any time with -Uninstall." -ForegroundColor Gray
+Write-Host "Run it now:  wscript.exe `"$launcher`"" -ForegroundColor Gray

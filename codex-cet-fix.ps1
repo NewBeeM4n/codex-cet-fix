@@ -9,8 +9,9 @@
     (process exit code -2146233082 / 0x80131506)
 
 .DESCRIPTION
-    Codex ships its own PowerShell (pwsh.exe) built on .NET 10. On Windows builds
-    whose kernel32.dll does not export QueueUserAPC2, the .NET 10 coreclr refuses
+    Codex ships its own PowerShell (pwsh.exe), currently .NET 11 (was .NET 10; both
+    are affected). On Windows builds
+    whose kernel32.dll does not export QueueUserAPC2, the coreclr refuses
     to start and the whole local command executor dies.
 
     coreclr only consults kernel32!QueueUserAPC2 when it decides the process
@@ -215,7 +216,7 @@ $hasApc2 = Test-KernelHasQueueUserApc2
 
 if ($hasApc2 -eq $true) {
     Write-Ok 'kernel32.dll exports QueueUserAPC2.'
-    Write-Note 'The .NET 10 coreclr CET check should pass here, so this script is'
+    Write-Note 'The coreclr CET check should pass here, so this script is'
     Write-Note 'probably not the fix for your error. Run codex-cet-diagnose.ps1 and'
     Write-Note 'open an issue with its output.'
     if (-not $Force) { exit 0 }

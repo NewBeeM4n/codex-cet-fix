@@ -28,7 +28,7 @@ Codex 会不自带地用系统里的 PowerShell 来跑命令，而是**自带一
     dependencies\native\powershell\pwsh.exe
 ```
 
-这份 PowerShell 是 **PowerShell 7.6 + .NET 10**。
+这份 PowerShell 是 **PowerShell 7.6 + .NET 10**。Codex 后来又升到了 **PowerShell 7.7 + .NET 11**——**一样崩**，见下。
 
 在**没有安装足够新系统更新**的 Windows 上，这份 PowerShell **一启动就死**，codex 自己的命令执行器随之全线失败。报错信息怪在 "CET" 头上，但那句话是误导——真正的原因跟 CET 开关没关系。
 
@@ -179,12 +179,18 @@ powershell -ExecutionPolicy Bypass -File .\codex-cet-fix.ps1 -Rollback
 
 实测时间线（同一台机器）：
 
-| 日期 | 事件 |
-|---|---|
-| 11-24 | bundle 更新 → 崩溃首次出现 → 手动修复 |
-| 11-24 | bundle 再次更新（`26.1119.11507 → 26.1123.11515`）→ 复发 |
-| 12-01 | 复发 |
-| 12-04 | bundle 更新 → 复发（`pwsh.exe` 哈希与首次完全一致） |
+| 日期 | bundle 里的 PowerShell | 事件 |
+|---|---|---|
+| 11-24 | 7.6 / .NET 10 | bundle 更新 → 崩溃首次出现 → 手动修复 |
+| 11-24 | 7.6 / .NET 10 | bundle 再次更新（`26.1119.11507 → 26.1123.11515`）→ 复发 |
+| 12-01 | 7.6 / .NET 10 | 复发 |
+| 12-04 | 7.6 / .NET 10 | bundle 更新 → 复发（`pwsh.exe` 与首次逐字节相同） |
+| 12-06 | **7.7 / .NET 11** | bundle 更新 → 复发。**升级大版本也没用** |
+| 12-09 | 7.7 / .NET 11 | 复发 |
+
+> **12-06 那次很重要**：Codex 把自带运行时从 .NET 10 升到了 **.NET 11**，那段 CET 检查还在。
+> 也就是说**"等 Codex 升级运行时"这条自救路径是走不通的**——只要 `QueueUserAPC2` 缺失，7.6 和 7.7 一样崩。
+> 真正能等的只有两个：Codex 换用 .NET 8 系运行时，或者系统补上那个 API。
 
 所以这不是"修一次就完事"的问题。两个办法：
 
@@ -194,15 +200,38 @@ powershell -ExecutionPolicy Bypass -File .\codex-cet-fix.ps1 -Rollback
 winget install --id Microsoft.PowerShell --version 7.4.22.0
 ```
 
-**b. 把修复挂成开机自启 / 计划任务**，让它自动跟上 runtime 更新
+**b. 挂成看门狗，让它自动跟上 runtime 更新**（推荐，这是"再也不用管"的做法）
 
 ```powershell
-# 需要管理员权限（写计划任务）
+powershell -ExecutionPolicy Bypass -File .\scripts\install-watchdog.ps1
+```
+
+注册一个**每用户**的计划任务：登录时跑一次，之后每 3 分钟跑一次，静默执行修复。
+
+为什么要"每 3 分钟"而不是"只在登录时"——因为 **Codex 会在你正在干活的时候更新运行时**。
+12-06 那次就是：更新发生在使用中，`pwsh.exe` 被装回来，下一次命令立刻崩。
+只在登录时跑的话，你得先崩一次、重启、才能修好；带重复触发就不用管了。
+
+| 参数 | 作用 |
+|---|---|
+| `-Mode Task`（默认） | 计划任务，登录 + 按间隔重复 |
+| `-Mode Run` | 只写 `HKCU\...\Run`，仅登录时跑一次 |
+| `-IntervalMinutes 3` | 重复间隔，最小 1 |
+| `-Uninstall` | 卸载看门狗（修复本身不受影响） |
+
+全程**不需要管理员**，全部写在当前用户的计划任务目录 / `HKCU` 下。
+
+<details>
+<summary>不想用脚本，自己注册也行</summary>
+
+```powershell
 $action  = New-ScheduledTaskAction -Execute 'powershell.exe' `
              -Argument '-ExecutionPolicy Bypass -WindowStyle Hidden -File "C:\path\to\codex-cet-fix.ps1" -SkipSelfCheck'
 $trigger = New-ScheduledTaskTrigger -AtLogOn
 Register-ScheduledTask -TaskName 'CodexCetFix' -Action $action -Trigger $trigger
 ```
+
+</details>
 
 ---
 
@@ -256,6 +285,7 @@ Register-ScheduledTask -TaskName 'CodexCetFix' -Action $action -Trigger $trigger
 |---|---|
 | `codex-cet-diagnose.ps1` | 只读诊断，确认是不是这个问题 |
 | `codex-cet-fix.ps1` | 修复 / 回退 |
+| `scripts/install-watchdog.ps1` | 注册 / 卸载自动修复看门狗 |
 
 ---
 
