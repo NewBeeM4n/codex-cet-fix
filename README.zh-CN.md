@@ -116,6 +116,19 @@ C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe   ← 兜底
 
 ---
 
+## 两种修法，选一个
+
+| | 改名版（`codex-cet-fix.ps1`） | 置入版（`codex-cet-shim.ps1`） |
+|---|---|---|
+| 做法 | 把自带 `pwsh.exe` 改名，让 Codex 回退到别的 shell | 把 PowerShell 7.4 直接放进自带目录，让原路径**依然有效** |
+| 优点 | 改动极小，只有一次改名 | 所有组件看到的都是一个健康的 `pwsh.exe`，**不会出现"文件不存在"** |
+| 缺点 | 正在跑的 Desktop 会先撞一次 `错误 2 系统找不到指定的文件` | 往 runtime 目录里写约 270 MB |
+| 适用 | 想最小改动、能接受重启一次 | 不想重启、不想看到任何报错（**推荐**） |
+
+两者都被 Codex 的 runtime 更新覆盖，都要配看门狗。
+
+---
+
 ## 快速开始
 
 ### 1. 先诊断（确认你中的是这个问题）
@@ -136,31 +149,41 @@ powershell -ExecutionPolicy Bypass -File .\codex-cet-diagnose.ps1
 
 ### 2. 修复
 
+**置入版（推荐）** —— 路径保持有效，运行中的 Desktop 不会报"文件不存在"：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\codex-cet-shim.ps1
+```
+
+**改名版** —— 改动更小，但正在跑的 Desktop 需要重启一次：
+
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\codex-cet-fix.ps1
 ```
 
-幂等，重复跑没事。它会：
+两个都是幂等的，重复跑没事。会做的事：
 
 1. 确认 `kernel32.dll` 确实缺 `QueueUserAPC2`（不然不白改）
-2. 把自带 `pwsh.exe` 改名
-3. 确认有可用的替代 shell
-4. 用 `codex exec` 端到端自检一次
+2. 把 PowerShell 7.4 LTS 放进自带目录（置入版），或把自带 `pwsh.exe` 改名（改名版）
+3. 确认自带路径真的能启动
+4. 用 `codex exec` 端到端自检一次（`-SkipSelfCheck` 可跳过）
 
 自检通过长这样：
 
 ```
-== Step 3/3: verify Codex can execute a command ==
-   [ ok ] Self-check passed: Codex executed the command successfully.
+== Verify ==
+   [ ok ] bundled path now runs PowerShell 7.4.22
+   [ ok ] end-to-end: Codex ran a command through the patched path
 ```
 
 ### 3. 回退
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\codex-cet-fix.ps1 -Rollback
+powershell -ExecutionPolicy Bypass -File .\codex-cet-shim.ps1 -Rollback   # 置入版
+powershell -ExecutionPolicy Bypass -File .\codex-cet-fix.ps1  -Rollback   # 改名版
 ```
 
-名字改回去即可。回退后崩溃会立刻复发，这是预期行为。
+回退后崩溃会立刻复发，这是预期行为。
 
 ### 参数
 
@@ -284,8 +307,10 @@ Register-ScheduledTask -TaskName 'CodexCetFix' -Action $action -Trigger $trigger
 | 文件 | 作用 |
 |---|---|
 | `codex-cet-diagnose.ps1` | 只读诊断，确认是不是这个问题 |
-| `codex-cet-fix.ps1` | 修复 / 回退 |
+| `codex-cet-shim.ps1` | **置入版修复**（推荐）/ 回退 |
+| `codex-cet-fix.ps1` | 改名版修复 / 回退 |
 | `scripts/install-watchdog.ps1` | 注册 / 卸载自动修复看门狗 |
+| `scripts/auto-repair.ps1` | 看门狗调用的静默修复（不联网、无窗口） |
 
 ---
 

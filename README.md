@@ -134,6 +134,19 @@ One rename, fully reversible, no admin rights, no registry, no system security c
 
 ---
 
+## Two fixes, pick one
+
+| | Rename (`codex-cet-fix.ps1`) | Patch-in-place (`codex-cet-shim.ps1`) |
+|---|---|---|
+| How | rename the bundled `pwsh.exe` so Codex falls back | put PowerShell 7.4 into the bundled folder so the **original path keeps working** |
+| Pro | minimal change, one rename | every component sees a healthy `pwsh.exe`; **no "file not found"** |
+| Con | a running Desktop briefly reports `error 2: file not found` | writes ~270 MB into the runtime folder |
+| Use | smallest footprint, okay with one restart | no restart, no error surface (**recommended**) |
+
+Both are overwritten by Codex runtime updates, so both want the watchdog.
+
+---
+
 ## Quick start
 
 ### 1. Diagnose first (confirm this is your problem)
@@ -155,31 +168,42 @@ Read-only, changes nothing. It reports:
 
 ### 2. Apply the fix
 
+**Patch-in-place (recommended)** — the path stays valid, so a running Desktop never
+reports "file not found":
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\codex-cet-shim.ps1
+```
+
+**Rename** — smaller footprint, but a running Desktop needs one restart:
+
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\codex-cet-fix.ps1
 ```
 
-Idempotent. It will:
+Both are idempotent. They:
 
-1. confirm `kernel32.dll` really lacks `QueueUserAPC2` (so it does not change things needlessly)
-2. rename the bundled `pwsh.exe`
-3. confirm a usable replacement shell exists
-4. run an end-to-end self-check through `codex exec`
+1. confirm `kernel32.dll` really lacks `QueueUserAPC2` (so nothing changes needlessly)
+2. install PowerShell 7.4 LTS into the bundled folder, or rename the bundled `pwsh.exe`
+3. confirm the bundled path actually starts
+4. run an end-to-end self-check through `codex exec` (`-SkipSelfCheck` to skip)
 
-A passing self-check looks like:
+A passing run looks like:
 
 ```
-== Step 3/3: verify Codex can execute a command ==
-   [ ok ] Self-check passed: Codex executed the command successfully.
+== Verify ==
+   [ ok ] bundled path now runs PowerShell 7.4.22
+   [ ok ] end-to-end: Codex ran a command through the patched path
 ```
 
 ### 3. Roll back
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\codex-cet-fix.ps1 -Rollback
+powershell -ExecutionPolicy Bypass -File .\codex-cet-shim.ps1 -Rollback   # patch-in-place
+powershell -ExecutionPolicy Bypass -File .\codex-cet-fix.ps1  -Rollback   # rename
 ```
 
-Just renames the file back. The crash returns immediately, as expected.
+The crash returns immediately, as expected.
 
 ### Parameters
 
@@ -316,8 +340,10 @@ Any one of these would settle it for good:
 | File | Purpose |
 |---|---|
 | `codex-cet-diagnose.ps1` | Read-only diagnosis; confirms whether this is your problem |
-| `codex-cet-fix.ps1` | Apply / roll back the fix |
+| `codex-cet-shim.ps1` | **Patch-in-place fix** (recommended) / rollback |
+| `codex-cet-fix.ps1` | Rename fix / rollback |
 | `scripts/install-watchdog.ps1` | Install / remove the auto-repair watchdog |
+| `scripts/auto-repair.ps1` | Silent repair the watchdog calls (no window, no network) |
 
 ---
 
